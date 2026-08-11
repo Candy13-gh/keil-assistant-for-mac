@@ -1,6 +1,9 @@
-# Keil Assistant
+# Keil Assistant for Mac
 
-[![](https://vsmarketplacebadge.apphb.com/version/CL.keil-assistant.svg)](https://marketplace.visualstudio.com/items?itemName=CL.keil-assistant)      [![](https://vsmarketplacebadge.apphb.com/installs/CL.keil-assistant.svg)](https://marketplace.visualstudio.com/items?itemName=CL.keil-assistant)     [![](https://vsmarketplacebadge.apphb.com/downloads/CL.keil-assistant.svg)](https://marketplace.visualstudio.com/items?itemName=CL.keil-assistant)     [![](https://vsmarketplacebadge.apphb.com/rating/CL.keil-assistant.svg)](https://marketplace.visualstudio.com/items?itemName=CL.keil-assistant)
+> This is a fork of [github0null/keil-assistant](https://github.com/github0null/keil-assistant) (original author: **github0null**), adapted for **macOS + Virtual Machine (VM) forwarding**: build/download commands are forwarded to a Windows VM running Keil; everything else stays the same as the original.
+
+> The link below points to the **original plugin** (published by the original author):
+> [Marketplace: CL.keil-assistant](https://marketplace.visualstudio.com/items?itemName=CL.keil-assistant)
 
 ## Summary 📑
 
@@ -10,7 +13,7 @@ It provides syntax highlighting, code snippets for Keil projects, and supports c
 
 **Keil uVison 5 and above is supported only**  
 
-**Windows platform only**
+**Original: Windows only. This fork: macOS, forwarding the Keil command line into a Windows VM**
 
 ![preview](./res/preview/preview.png)
 
@@ -95,10 +98,46 @@ It provides syntax highlighting, code snippets for Keil projects, and supports c
   ]
   ```
 
+***
+
+### macOS / Virtual Machine mode (VM mode) 🍎
+
+The original plugin runs on Windows only (calling the local `UV4.exe` directly). This fork runs Keil on macOS: the plugin forwards build/download commands into a VM and executes them there; everything else stays the same.
+
+**How it works** — this plugin only does two things:
+
+1. **Forward the command**: execute the Keil command line inside the VM using the `KeilAssistant.VM.RemoteCommand` template
+2. **Translate paths**: replace host paths with in-VM paths (`VM.HostPath` → `VM.VmPath`)
+
+**The choice of VM and how files are shared is up to you**: this project has only been verified with **VMware Fusion + SMB network share**. If you use other VMs or sharing methods (HGFS, shared folders, NFS, etc.), please figure them out on your own — the plugin only handles command forwarding and path translation, and does not care how the underlying connectivity is established.
+
+**Prerequisites (this verified setup: VMware Fusion + SMB)**:
+- A Windows VM in VMware Fusion with Keil MDK (and C51) installed
+- Mount the host's shared directory inside the VM (e.g. network location `\\<hostIP>\<share>`) so the VM can reach your project directory
+- Enable **.NET Framework 3.5** in the VM (required by Uv4Caller.exe)
+
+**Settings** (3 items, `Settings → search KeilAssistant.VM`):
+
+| Setting | Description | Example |
+|---|---|---|
+| `KeilAssistant.VM.RemoteCommand` | VM command template; `${cmd}` is replaced by the guest program path + its args; **non-empty = VM mode ON**; **must include `-interactive`** (otherwise the in-guest process cannot access the host SMB share) | `vmrun -T fusion -gu <guestUser> -gp <guestPass> -vp <vmEncryptionPass> runProgramInGuest "/path/to/win.vmx" -interactive ${cmd}` |
+| `KeilAssistant.VM.HostPath` | The shared directory on the host (prefix-matched for path mapping) | `/Users/yourName` |
+| `KeilAssistant.VM.VmPath` | The corresponding path of `HostPath` inside the VM (replaced as-is, not interpreted) | `\\192.168.x.x\share` or `Z:` |
+
+> `-vp` is the VM encryption password (if encryption is enabled); `-gp` is the Windows login password (empty passwords may be rejected by vmrun).
+
+**Uv4Caller.exe**: a Keil command-line wrapper (requires .NET 3.5). Once VM mode is on, the plugin copies it to `<project>/.vscode/` on first build and invokes it inside the VM — no manual setup needed.
+
+**Header cache**: since UV4/armclang live inside the VM, the host C/C++ extension cannot read their install directories. On the first load, the plugin fetches the ARMCLANG/ARMCC headers (and armclang built-in macros) from the VM into `<project>/.vscode/keil_headers/` via `vmrun`, and uses them as the IntelliSense include path (`c_cpp_properties.json` is generated automatically).
+
+**Other settings**: `KeilAssistant.MDK.Uv4Path` / `KeilAssistant.C51.Uv4Path` should be the absolute path of UV4.exe **inside the VM** (e.g. `C:\Keil_v5\UV4\UV4.exe`).
+
 ### Any other questions ?
 
-You can go to the following places to communicate
+Figure it out with AI on your own.
 
-- [Discussion: https://discuss.em-ide.com/t/keil-assistant](https://discuss.em-ide.com/t/keil-assistant)
+The links below belong to the **original plugin author**:
 
-- [Github Issue: https://github.com/github0null/keil-assistant/issues](https://github.com/github0null/keil-assistant/issues)
+- [Discussion (original author): https://discuss.em-ide.com/t/keil-assistant](https://discuss.em-ide.com/t/keil-assistant)
+
+- [Github Issue (original author): https://github.com/github0null/keil-assistant/issues](https://github.com/github0null/keil-assistant/issues)

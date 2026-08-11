@@ -12,3 +12,9 @@ vsc-extension-quickstart.md
 .gitignore
 out
 *.js
+lib/**
+webpack.config.js
+package-lock.json
+*.vsix
+.DS_Store
+**/.DS_Store

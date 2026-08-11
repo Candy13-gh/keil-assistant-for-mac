@@ -13,6 +13,7 @@ import { FileWatcher } from '../lib/node_utility/FileWatcher';
 import { Time } from '../lib/node_utility/Time';
 import { isArray } from 'util';
 import { CmdLineHandler } from './CmdLineHandler';
+import { VMRunner } from './VMRunner';
 
 export function activate(context: vscode.ExtensionContext) {
 
@@ -321,8 +322,10 @@ class KeilProject implements IView, KeilProjectInfo {
     }
 
     toAbsolutePath(rePath: string): string {
-        const path = rePath.replace(/\//g, File.sep);
-        if (/^[a-z]:/i.test(path)) {
+        // 统一分隔符：Windows 风格 \ 与 / 都转成当前平台分隔符（macOS 为 /）
+        const path = rePath.replace(/[\\/]/g, File.sep);
+        // 绝对路径判断：Windows 盘符（C:\...）或 POSIX 根路径（/...）
+        if (/^[a-z]:/i.test(path) || node_path.isAbsolute(path)) {
             return node_path.normalize(path);
         }
         return node_path.normalize(this.uvprjFile.dir + File.sep + path);
@@ -629,13 +632,26 @@ abstract class Target implements IView {
         args.push('-o', this.uv4LogFile.path);
         args = args.concat(commands);
 
-        const isCmd = /cmd.exe$/i.test(vscode.env.shell);
-        const quote = isCmd ? '"' : '\'';
-        const invokePrefix = isCmd ? '' : '& ';
-        const cmdPrefixSuffix = isCmd ? '"' : '';
+        let commandLine: string;
+        let cmdPrefixSuffix = '';
 
-        let commandLine = invokePrefix + this.quoteString(resManager.getBuilderExe(), quote) + ' ';
-        commandLine += args.map((arg) => { return this.quoteString(arg, quote); }).join(' ');
+        if (resManager.isVMEnabled()) {
+            // VM 模式：路径翻译 + 远程模板包装，生成可直接在宿主 shell 执行的远程命令
+            const remote = this.buildVMRemoteCommand(name, args);
+            if (remote === undefined) {
+                return; // 错误已提示
+            }
+            commandLine = remote;
+        } else {
+            // 原生模式（Windows）
+            const isCmd = /cmd.exe$/i.test(vscode.env.shell);
+            const quote = isCmd ? '"' : '\'';
+            const invokePrefix = isCmd ? '' : '& ';
+            cmdPrefixSuffix = isCmd ? '"' : '';
+
+            commandLine = invokePrefix + this.quoteString(resManager.getBuilderExe(), quote) + ' ';
+            commandLine += args.map((arg) => { return this.quoteString(arg, quote); }).join(' ');
+        }
 
         // use task
         if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0) {
@@ -666,6 +682,62 @@ abstract class Target implements IView {
             terminal.show();
             terminal.sendText(commandLine);
         }
+    }
+
+    /**
+     * VM 模式：生成远程命令。
+     * 1) 翻译 -o / --prjPath 两个路径参数为 VM 路径
+     * 2) 确保并推导 VM 内 Uv4Caller.exe 路径
+     * 3) 组装客户机命令（cmd 引号）→ RemoteCommand 模板包装
+     */
+    private buildVMRemoteCommand(name: string, args: string[]): string | undefined {
+
+        if (!VMRunner.isConfigured()) {
+            vscode.window.showErrorMessage('VM 模式配置不完整：请设置 KeilAssistant.VM.RemoteCommand / HostPath / VmPath');
+            return undefined;
+        }
+
+        // 1. 路径翻译（-o 日志、--prjPath 项目文件 → VM 路径）
+        const translatedArgs = args.map((arg, i) => {
+            if (i > 0 && (args[i - 1] === '-o' || args[i - 1] === '--prjPath')) {
+                const vmPath = VMRunner.translatePath(arg);
+                if (vmPath === undefined) {
+                    vscode.window.showWarningMessage(`VM: 路径无法映射到虚拟机: ${arg}，请检查 KeilAssistant.VM.HostPath / VmPath`);
+                    return arg;
+                }
+                return vmPath;
+            }
+            return arg;
+        });
+
+        // 2. 确保 Uv4Caller.exe 已拷贝到 <项目>/.vscode/bin/，并推导 VM 内路径
+        const uv4Caller = VMRunner.ensureUv4Caller(this.project.vscodeDir);
+        if (!uv4Caller) {
+            vscode.window.showErrorMessage('VM: 找不到 Uv4Caller.exe（扩展 bin 目录），无法构建远程命令');
+            return undefined;
+        }
+        const uv4CallerVmPath = VMRunner.deriveUv4CallerVmPath(this.project.vscodeDir);
+        if (!uv4CallerVmPath) {
+            vscode.window.showErrorMessage('VM: 无法推导虚拟机内 Uv4Caller.exe 路径，请检查 KeilAssistant.VM.HostPath / VmPath');
+            return undefined;
+        }
+
+        // 3. 客户机命令（程序路径 + 参数数组）+ 远程模板包装
+        const guestArgs = [uv4CallerVmPath].concat(translatedArgs);
+        const remoteCommand = VMRunner.buildRemoteCommand(guestArgs);
+        if (remoteCommand === undefined) {
+            vscode.window.showErrorMessage('VM: 未配置 KeilAssistant.VM.RemoteCommand');
+            return undefined;
+        }
+
+        // 4. 流式输出：先清屏并截断 uv4.log（只显示本次构建），vmrun 后台运行 + tail -F 实时跟踪，
+        //    构建结束后停掉 tail，打印完成提示并透传退出码
+        const logPath = this.uv4LogFile.path.replace(/'/g, `'\\''`);
+        const taskNameZh = ({ build: '编译', rebuild: '重新编译', download: '下载' } as any)[name] || name;
+        const streaming =
+            `clear; : > '${logPath}'; { ${remoteCommand} & VMPID=$!; tail -F -n +1 '${logPath}' & TID=$!; wait $VMPID; R=$?; kill $TID 2>/dev/null; }; ` +
+            `echo; echo '========== ${taskNameZh}任务完成 =========='; echo "vmrun 退出码: $R"; exit $R`;
+        return streaming;
     }
 
     build() {
@@ -986,11 +1058,11 @@ class ArmTarget extends Target {
         '__builtin_arm_stlex(x,y)=0U'
     ];
 
-    private static armclangBuildinMacros: string[] | undefined;
+    private armclangBuildinMacros: string[] | undefined;
 
     constructor(prjInfo: KeilProjectInfo, uvInfo: uVisonInfo, targetDOM: any) {
         super(prjInfo, uvInfo, targetDOM);
-        ArmTarget.initArmclangMacros();
+        this.armclangBuildinMacros = this.loadArmclangMacros();
     }
 
     protected checkProject(): Error | undefined {
@@ -1056,17 +1128,39 @@ class ArmTarget extends Target {
         }
     }
 
-    private static initArmclangMacros() {
-        if (ArmTarget.armclangBuildinMacros === undefined) {
-            const armClangPath = node_path.dirname(node_path.dirname(ResourceManager.getInstance().getArmUV4Path()))
-                + File.sep + 'ARM' + File.sep + 'ARMCLANG' + File.sep + 'bin' + File.sep + 'armclang.exe';
-            ArmTarget.armclangBuildinMacros = ArmTarget.getArmClangMacroList(armClangPath);
+    /**
+     * 加载 armclang 内置宏：
+     *  缓存文件 <项目>/.vscode/armclang-builtin-macros.d
+     *  （不存在则尝试从 VM 拉取）；失败回退：本机运行 armclang.exe（Windows 原生）。
+     */
+    private loadArmclangMacros(): string[] | undefined {
+        // 确保缓存就绪（内部判定：armclang 子目录非空才算完成，已就绪直接返回）
+        VMRunner.ensureHeaderCache(this.project.vscodeDir, ResourceManager.getInstance().getArmUV4Path());
+        const cacheFile = new File(this.project.vscodeDir.path + File.sep + 'armclang-builtin-macros.d');
+        if (cacheFile.IsFile()) {
+            const lines = cacheFile.Read().split(/\r\n|\n/);
+            const resList: string[] = [];
+            const mHandler = new MacroHandler();
+            lines.filter((line) => { return line.trim() !== ''; })
+                .forEach((line) => {
+                    const value = mHandler.toExpression(line);
+                    if (value) {
+                        resList.push(value);
+                    }
+                });
+            if (resList.length > 0) {
+                return resList;
+            }
         }
+        // 回退：本机运行 armclang.exe（Windows 原生）
+        const armClangPath = node_path.dirname(node_path.dirname(ResourceManager.getInstance().getArmUV4Path()))
+            + File.sep + 'ARM' + File.sep + 'ARMCLANG' + File.sep + 'bin' + File.sep + 'armclang.exe';
+        return ArmTarget.getArmClangMacroList(armClangPath);
     }
 
     protected getSysDefines(target: any): string[] {
         if (target['uAC6'] === '1') { // ARMClang
-            return ArmTarget.armclangMacros.concat(ArmTarget.armclangBuildinMacros || []);
+            return ArmTarget.armclangMacros.concat(this.armclangBuildinMacros || []);
         } else { // ARMCC
             return ArmTarget.armccMacros;
         }
@@ -1096,15 +1190,34 @@ class ArmTarget extends Target {
     }
 
     protected getSystemIncludes(target: any): string[] | undefined {
-        const exeFile = new File(ResourceManager.getInstance().getArmUV4Path());
-        if (exeFile.IsFile()) {
-            const toolName = target['uAC6'] === '1' ? 'ARMCLANG' : 'ARMCC';
-            const incDir = new File(`${node_path.dirname(exeFile.dir)}${File.sep}ARM${File.sep}${toolName}${File.sep}include`);
+        const isArmClang = target['uAC6'] === '1';
+
+        // 项目本地头文件缓存（<项目>/.vscode/keil_headers/<tool>）优先：
+        // 不存在则尝试从 VM 内 Keil 拉取；返回 macOS 原生路径（POSIX）供 IntelliSense 使用
+        const cacheDir = VMRunner.getHeaderCacheDir(this.project.vscodeDir);
+        // 确保缓存就绪（内部判定：armclang 子目录非空才算完成，已就绪直接返回）
+        VMRunner.ensureHeaderCache(this.project.vscodeDir, ResourceManager.getInstance().getArmUV4Path());
+        const cacheRoot = new File(cacheDir + File.sep + (isArmClang ? 'armclang' : 'armcc'));
+        if (cacheRoot.IsDir()) {
+            const incDir = new File(cacheRoot.path + File.sep + 'include');
             if (incDir.IsDir()) {
                 return [incDir.path].concat(
                     incDir.GetList(File.EMPTY_FILTER).map((dir) => { return dir.path; }));
             }
-            return [incDir.path];
+            return [cacheRoot.path].concat(
+                cacheRoot.GetList(File.EMPTY_FILTER).map((dir) => { return dir.path; }));
+        }
+
+        // 回退：原逻辑（Windows 原生，从 UV4.exe 反推 Keil 安装目录）
+        const exeFile = new File(ResourceManager.getInstance().getArmUV4Path());
+        if (exeFile.IsFile()) {
+            const toolName = isArmClang ? 'ARMCLANG' : 'ARMCC';
+            const incDir2 = new File(`${node_path.dirname(exeFile.dir)}${File.sep}ARM${File.sep}${toolName}${File.sep}include`);
+            if (incDir2.IsDir()) {
+                return [incDir2.path].concat(
+                    incDir2.GetList(File.EMPTY_FILTER).map((dir) => { return dir.path; }));
+            }
+            return [incDir2.path];
         }
         return undefined;
     }
@@ -1167,12 +1280,36 @@ class ProjectExplorer implements vscode.TreeDataProvider<IView> {
     private prjList: Map<string, KeilProject>;
     private currentActiveProject: KeilProject | undefined;
 
+    // status bar: build / rebuild / download（作用于当前激活 target）
+    private statusBuild: vscode.StatusBarItem;
+    private statusRebuild: vscode.StatusBarItem;
+    private statusDownload: vscode.StatusBarItem;
+
     constructor(context: vscode.ExtensionContext) {
         this.prjList = new Map();
         this.viewEvent = new vscode.EventEmitter();
         this.onDidChangeTreeData = this.viewEvent.event;
         context.subscriptions.push(vscode.window.registerTreeDataProvider('project', this));
         context.subscriptions.push(vscode.commands.registerCommand(this.ItemClickCommand, (item) => this.onItemClick(item)));
+
+        // 底部状态栏按钮（复用 project.build/rebuild/download 命令，不带参数即操作当前激活 target）
+        this.statusBuild = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 3);
+        this.statusBuild.command = 'project.build';
+        this.statusBuild.text = '$(wrench) Build';
+        this.statusBuild.tooltip = 'Build (F7)';
+        context.subscriptions.push(this.statusBuild);
+
+        this.statusDownload = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 2);
+        this.statusDownload.command = 'project.download';
+        this.statusDownload.text = '$(cloud-download) Download';
+        this.statusDownload.tooltip = 'Download To Device (Ctrl+Alt+D)';
+        context.subscriptions.push(this.statusDownload);
+
+        this.statusRebuild = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 1);
+        this.statusRebuild.command = 'project.rebuild';
+        this.statusRebuild.text = '$(refresh) Rebuild';
+        this.statusRebuild.tooltip = 'Rebuild (Ctrl+Alt+F7)';
+        context.subscriptions.push(this.statusRebuild);
     }
 
     async loadWorkspace() {
@@ -1182,13 +1319,33 @@ class ProjectExplorer implements vscode.TreeDataProvider<IView> {
             const workspace = new File(wsFilePath);
             if (workspace.IsDir()) {
                 const excludeList = ResourceManager.getInstance().getProjectExcludeList();
-                const uvList = workspace.GetList([/\.uvproj[x]?$/i], File.EMPTY_FILTER).concat(ResourceManager.getInstance().getProjectFileLocationList())
+                // note: GetList 返回 File[]，而 FileLocationList 是 string[]（项目文件路径），
+                // 两者混合后按 any 处理以保持原运行时行为
+                const uvList = (workspace.GetList([/\.uvproj[x]?$/i], File.EMPTY_FILTER) as any[])
+                    .concat(ResourceManager.getInstance().getProjectFileLocationList())
                     .filter((file) => { return !excludeList.includes(file.name); });
                 for (const uvFile of uvList) {
                     try {
-                        await this.openProject(vscodeVariables(uvFile));
+                        // uvFile 可能是 File（GetList）或 string（FileLocationList），
+                        // vscode-variables 只接受字符串，统一取路径字符串再传入
+                        const uvPath = typeof uvFile === 'string' ? uvFile : uvFile.path;
+                        // 仅当路径含 ${...} 变量时才需要 vscode-variables 解析
+                        // （GetList 扫到的绝对路径不含变量，直接打开即可）。
+                        // 注意：vscode-variables 在窗口没有打开文件时内部会崩
+                        // （activeTextEditor 为空 → absoluteFilePath 为 undefined → .replace 崩溃），
+                        // 因此用 try-catch 包裹，失败降级为原路径。
+                        let resolvedPath = uvPath;
+                        if (uvPath.includes('${')) {
+                            try {
+                                resolvedPath = vscodeVariables(uvPath) || uvPath;
+                            } catch (e) {
+                                resolvedPath = uvPath;
+                            }
+                        }
+                        await this.openProject(resolvedPath);
                     } catch (error) {
-                        vscode.window.showErrorMessage(`open project: '${uvFile.name}' failed !, msg: ${(<Error>error).message}`);
+                        const name = typeof uvFile === 'string' ? uvFile : uvFile.name;
+                        vscode.window.showErrorMessage(`open project: '${name}' failed !, msg: ${(<Error>error).message}`);
                     }
                 }
             }
@@ -1269,7 +1426,22 @@ class ProjectExplorer implements vscode.TreeDataProvider<IView> {
     }
 
     updateView() {
+        this.updateStatusBar();
         this.viewEvent.fire();
+    }
+
+    // 有当前激活 target 时才显示状态栏按钮
+    private updateStatusBar() {
+        const hasActiveTarget = this.currentActiveProject !== undefined && this.currentActiveProject.getActiveTarget() !== undefined;
+        if (hasActiveTarget) {
+            this.statusBuild.show();
+            this.statusRebuild.show();
+            this.statusDownload.show();
+        } else {
+            this.statusBuild.hide();
+            this.statusRebuild.hide();
+            this.statusDownload.hide();
+        }
     }
 
     //----------------------------------

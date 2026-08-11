@@ -8,6 +8,11 @@
 			"script": "webpack",
 			"problemMatcher": "$tsc-watch",
 			"isBackground": false,
+			"options": {
+				"env": {
+					"NODE_OPTIONS": "--openssl-legacy-provider"
+				}
+			},
 			"presentation": {
 				"reveal": "always"
             },

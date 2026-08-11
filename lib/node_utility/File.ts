@@ -34,8 +34,15 @@ export class File {
         return 'file://' + this.ToNoProtocolUri(path);
     }
 
+    /**
+     * 将路径转为 file URI 的 path 部分（不含 "file:" 协议前缀）。
+     * 逐个路径段编码并保留 '/' 分隔符：
+     *  - macOS 绝对路径 /Users/a b/x.cpp -> /Users/a%20b/x.cpp
+     *  - Windows 绝对路径 d:\dir\x.cpp   -> /d%3A/dir/x.cpp
+     */
     static ToNoProtocolUri(path: string): string {
-        return '/' + encodeURIComponent(path.replace(/\\/g, '/'));
+        const encoded = path.replace(/\\/g, '/').split('/').map((s) => encodeURIComponent(s)).join('/');
+        return encoded.startsWith('/') || /^[a-z]:/i.test(encoded) ? encoded : '/' + encoded;
     }
 
     // c:/abcd/../a -> c:\abcd\..\a
@@ -313,6 +320,6 @@ export class File {
     }
 
     ToNoProtocolUri(): string {
-        return '/' + encodeURIComponent(this.path.replace(/\\/g, '/'));
+        return File.ToNoProtocolUri(this.path);
     }
 }

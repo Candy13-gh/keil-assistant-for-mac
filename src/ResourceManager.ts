@@ -75,7 +75,31 @@ export class ResourceManager {
         return this.getAppConfig().get<string[]>('Project.FileLocationList') || [];
     }
 
+    //--------------------- VM mode settings ---------------------
+
+    /** VM 模式开启 = 配置了 RemoteCommand 模板 */
+    isVMEnabled(): boolean {
+        return this.getVMRemoteCommand() !== '';
+    }
+
+    getVMRemoteCommand(): string {
+        return this.getAppConfig().get<string>('VM.RemoteCommand') || '';
+    }
+
+    getVMHostPath(): string {
+        return this.getAppConfig().get<string>('VM.HostPath') || '';
+    }
+
+    getVMVmPath(): string {
+        return this.getAppConfig().get<string>('VM.VmPath') || '';
+    }
+
     getIconByName(name: string): string | undefined {
         return this.iconMap.get(name);
+    }
+
+    /** 扩展安装/源码目录（用于访问 res/ 下的资源） */
+    getExtensionPath(): string {
+        return this.extensionDir.path;
     }
 }

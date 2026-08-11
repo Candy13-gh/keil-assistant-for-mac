@@ -1,12 +1,12 @@
 {
-    "name": "keil-assistant",
-    "displayName": "Keil Assistant",
-    "description": "An assistant for Keil uVision",
-    "version": "1.7.0",
-    "publisher": "cl",
+    "name": "keil-assistant-mac",
+    "displayName": "Keil Assistant for Mac",
+    "description": "An assistant for Keil uVision on macOS, forwards build/download to a Windows VM",
+    "version": "2.0.0",
+    "publisher": "Candy13",
     "author": {
-        "name": "cl",
-        "email": "2584456014@qq.com"
+        "name": "candy13",
+        "email": "38851664+Candy13-gh@users.noreply.github.com"
     },
     "keywords": [
         "keil",
@@ -15,7 +15,6 @@
         "8051",
         "stm32"
     ],
-    "homepage": "https://github.com/github0null/keil-assistant",
     "engines": {
         "vscode": "^1.38.0"
     },
@@ -25,18 +24,13 @@
         "Other"
     ],
     "activationEvents": [
-        "*"
+        "onView:project",
+        "onCommand:explorer.open",
+        "workspaceContains:*.uvproj",
+        "workspaceContains:*.uvprojx"
     ],
     "icon": "res/icons/icon.png",
     "main": "./dist/extension.js",
-    "repository": {
-        "type": "git",
-        "url": "https://github.com/github0null/keil-assistant.git"
-    },
-    "bugs": {
-        "url": "https://github.com/github0null/keil-assistant/issues",
-        "email": "2584456014@qq.com"
-    },
     "contributes": {
         "configuration": [
             {
@@ -46,13 +40,13 @@
                         "type": "string",
                         "scope": "machine",
                         "markdownDescription": "C51 UV4.exe path",
-                        "default": "null"
+                        "default": "C:\\Keil\\UV4\\UV4.exe"
                     },
                     "KeilAssistant.MDK.Uv4Path": {
                         "type": "string",
                         "scope": "machine",
                         "markdownDescription": "MDK UV4.exe path",
-                        "default": "null"
+                        "default": "C:\\Keil_v5\\UV4\\UV4.exe"
                     },
                     "KeilAssistant.Project.ExcludeList": {
                         "type": "array",
@@ -68,6 +62,24 @@
                         "scope": "resource",
                         "markdownDescription": "uVision project file locations",
                         "default": []
+                    },
+                    "KeilAssistant.VM.RemoteCommand": {
+                        "type": "string",
+                        "scope": "machine",
+                        "markdownDescription": "VM remote command template (non-empty = VM mode ON). `${cmd}` is replaced by the guest program path + its args, each host-shell quoted as **separate arguments**. **Must** include `-interactive` after the `.vmx` path, otherwise the guest process cannot access the host SMB share. Replace the placeholders with your real values. e.g. `vmrun -T fusion -gu <guestUser> -gp <guestPassword> -vp <vmEncryptionPassword> runProgramInGuest \"/path/to/your.vmx\" -interactive ${cmd}`",
+                        "default": "vmrun -T fusion -gu <guestUser> -gp <guestPassword> -vp <vmEncryptionPassword> runProgramInGuest \"/path/to/your.vmx\" -interactive ${cmd}"
+                    },
+                    "KeilAssistant.VM.HostPath": {
+                        "type": "string",
+                        "scope": "machine",
+                        "markdownDescription": "Host (macOS) path that is mounted/shared into the VM, e.g. `/Users/<yourUserName>`. Used to translate host path to VM path. Replace the placeholder with your real value.",
+                        "default": "/Users/<yourUserName>"
+                    },
+                    "KeilAssistant.VM.VmPath": {
+                        "type": "string",
+                        "scope": "machine",
+                        "markdownDescription": "Corresponding path of `VM.HostPath` inside the VM, e.g. `Z:` or `\\\\<hostName>\\<shareName>`. Replaced as-is (not interpreted). Replace the placeholders with your real values.",
+                        "default": "\\\\<hostName>\\<shareName>"
                     }
                 }
             }
@@ -291,7 +303,7 @@
         "@types/glob": "^7.1.1",
         "@types/mocha": "^5.2.7",
         "@types/node": "^12.11.7",
-        "@types/vscode": "^1.38.0",
+        "@types/vscode": "1.38.0",
         "@types/xml2js": "^0.4.5",
         "glob": "^7.1.5",
         "mocha": "^6.2.2",
@@ -303,7 +315,6 @@
         "webpack-cli": "^3.3.11"
     },
     "dependencies": {
-        "@types/vscode": "^1.38.0",
         "vscode-variables": "^0.1.3",
         "xml2js": "^0.4.23"
     }
